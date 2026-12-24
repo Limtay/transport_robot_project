@@ -185,7 +185,7 @@ uint8_t CAN_BMS_RX_APPLY(BMS_Handle_t *h, const BMS_RxFrame_t *frame)
  *   voltage  : BE(B0,B1)             uint16 ×0.1V (오프셋 없음)
  *   current  : (int16)(BE(B4,B5)-30000)  — CAN uint16(30000 offset) → 레지스터 int16(오프셋 제거, 0=무부하)
  *   soc      : BE(B6,B7)             uint16 ×0.1%
- *   max_temp : 0x92 B0 그대로        uint8 (40 offset **보존** — 리더가 -40. uint8 라 음수 못 담아 offset 유지, current 와 비대칭)
+ *   max_temp : 0x92 B0 에서 **-40 적용 후 저장**  int8 (offset 제거, current 와 대칭 — raw uint8 범위 내 ℃ 값이라 int8 로도 음수 걱정 없음)
  *   err_lsb  : 0x98 B0~3, err_hsb : B4~7  (바이트별 비트플래그, LE 패킹으로 addr52~59 에 B0~7 순서 매핑)
  * reg 쓰기는 프로젝트 규약(taskENTER_CRITICAL). 미수신(valid=0) 필드는 0 발행. */
 static inline uint16_t be16(uint8_t hi, uint8_t lo) { return (uint16_t)(((uint16_t)hi << 8) | lo); }
@@ -207,7 +207,7 @@ void RD_CAN_BMS_UPDATE(void)
     /* 2) 디코드 */
     uint16_t voltage = 0, soc = 0;
     int16_t  current = 0;
-    uint8_t  max_temp = 0;
+    int8_t  max_temp = 0;
     uint32_t err_lsb = 0, err_hsb = 0;
 
     if (vic_ok) {
@@ -216,7 +216,7 @@ void RD_CAN_BMS_UPDATE(void)
         soc     = be16(vic[6], vic[7]);
     }
     if (temp_ok) {
-        max_temp = temp0;   /* 40 offset 보존 (리더가 -40) */
+        max_temp = temp0-40;   /* 40 offset 제거(여기서 적용) — reg 는 실제 ℃ 그대로 보유 */
     }
     if (fault_ok) {
         err_lsb = (uint32_t)fault[0] | ((uint32_t)fault[1] << 8) |

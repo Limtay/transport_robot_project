@@ -26,9 +26,25 @@ volatile uint8_t     fatal_rs485_cnt     = 0;
 HW_ERROR_FLAG_t hw      = {0};
 uint32_t        tim_cnt = 0;
 
+LED_STATE_e LED_R_state = LED_RESET;   /* Orin 패킷 수신 상태 — ECU_V3 와 동일 연동 방식(RD_TASK_RS485 가 set, RD_TASK_DEFAULT 가 RD_LED_BLINK 로 소비) */
+
 /* Private helpers -----------------------------------------------------------*/
 static void fatal_cnt_plus(volatile uint8_t *cnt) { *cnt = (*cnt + FATAL_K > FATAL_MAX) ? FATAL_MAX : *cnt + FATAL_K; }
 static void fatal_cnt_minu(volatile uint8_t *cnt) { if (*cnt > 0) (*cnt)--; }
+
+/* LED_R/G 블링크 타이머 — ECU_V3 rd_system.c 와 동일. LED_RESET/SET=고정 on/off, 그 외 값=토글 주기[ms]. */
+static void RD_LED_BLINK(GPIO_TypeDef* GPIOx, uint16_t GPIO_Pin, LED_STATE_e led_state, uint32_t* last_tick) {
+	if (led_state == LED_RESET || led_state == LED_SET) {
+		HAL_GPIO_WritePin(GPIOx, GPIO_Pin, led_state);
+		*last_tick = osKernelGetTickCount();
+	} else {
+		uint16_t blink_interval = led_state;
+		if (osKernelGetTickCount() - *last_tick >= blink_interval) {
+			HAL_GPIO_TogglePin(GPIOx, GPIO_Pin);
+			*last_tick = osKernelGetTickCount();
+		}
+	}
+}
 
 /* ISR: HAL UART 에러 raw 코드 캡처 (Checker 가 isr_err_take 로 소비) */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
@@ -80,7 +96,10 @@ static void RD_SYSTEM_CHECKER(void)
         }
     }
 
-    /* ── CAN1(BMS) / I2C1(패널) : 페리페럴 추가 후 확장 (Step9/10) ─────────── */
+    /* ── CAN1(BMS) : hw.error/hw.fatal 집계 대상 아님 (2026-11-24 정책 확정) ───
+     * BMS 자체가 과열/과전압/과전류 발생 시 스스로 끊는 역할 — PRA 는 reg.sensor_bms 로깅만,
+     * 추가 정책/전원 FSM 연계 없음. rd_can_bms.c RD_CAN_BMS_CHECKER 가 addr61 state 로 로깅 전용 발행.
+     * I2C1(패널) : 페리페럴 추가 후 확장 (미결, Step10) ─────────────────────── */
 }
 
 /* ACTION_STATE_FAULT 제거(2026-10-04, #5): 통신 fatal 시 self-reboot/전원차단 안 함.
@@ -99,7 +118,8 @@ static void RD_SYSTEM_EVALUATE_STATE(void)
     if (s.bits.health    >= HC_THRESHOLD_WARN) hw.error.bit.uart2 = 1;
     if (s.bits.lifecycle == LS_OFFLINE)        hw.fatal.bit.uart2 = 1;
 
-    /* CAN1/I2C1 채널 상태 집계는 페리페럴 추가 후 */
+    /* CAN1(BMS) : 집계 안 함(위 RD_SYSTEM_CHECKER 주석과 동일 정책, 2026-11-24 확정).
+     * I2C1(패널) : 페리페럴 추가 후 집계 (미결) */
 }
 
 /* System init ---------------------------------------------------------------*/
@@ -127,16 +147,9 @@ RD_RET RD_CONTROL_INIT(CONTROL_PRA_t *CTL){
 	CTL->LOOP_CNT 			= 0;
 
 	CTL->BOOT_FSM 			= 0;
-	CTL->STATE 				= 0;
+	CTL->STATE 				= SYS_STATE_INIT;
 	return RET_OK;
 }
-/*
-RD_RET RD_PROTECT_CHECKER(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
-	if ((PERI->SENSOR_Voltage_IN < UVLO_TH) || (PERI->SENSOR_Voltage_IN < OVLO_TH)){
-		CTL->STATE = 0; //do not ready boot or work.
-	}
-}
-*/
 
 /* Task implementations ------------------------------------------------------*/
 void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
@@ -166,6 +179,7 @@ void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
 			CTL->STATE = SYS_STATE_RUN_OFF; 	//normal + 1s after transition state.
 			CTL->LOOP_CNT = 0; 	//init loop cnt
 			CTL->MAIN_SW_LAST = HAL_GetTick();
+			CTL->AUX_SW_LAST = HAL_GetTick();
 		}
 		/* SW BASE transition */
 
@@ -174,8 +188,6 @@ void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
 		// RUN STATE
 		/* PERI write */
 		PERI->EN_AUX1		= 1; //boot embed
-
-		//TODO : FSM BOOT SEQ
 
 		//CTL->BOOT_FSM이 넘겨줌. 따로 뭘 하진않음
 		if (PERI->EXIO.SW1_state == 1){ // SW1 뗐을때
@@ -226,6 +238,25 @@ void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
 			CTL->BOOT_FSM = BOOT_FSM_FAULT;
 			CTL->STATE = SYS_STATE_FAULT; //transition fault state
 		}
+		/* 과전류 락아웃 — 전류센서는 배터리 총전류(서브버스+메인버스) 측정, 양방향이라 크기 비교.
+		 * 상태 진입 인러시(AUX 입력캡) 오트립 방지 위해 LOOP_CNT 정착 후에만 판정.
+		 * 프리차지(2_PC_ON) 는 저항 통해 서브버스와 합산 계측되어 단독 쇼트 판별 불가 →
+		 * OCLO 미적용(실 쇼트는 OVLO/BOOT_SEQ_TIMEOUT 가 검출, 2026-12-21 정책) */
+		if (CTL->LOOP_CNT > RUN_TRANS_TICK){
+			if (CTL->BOOT_FSM == BOOT_FSM_5_ON){
+				/* 메인버스 ON 정상구동 중 과전류 → 메인버스만 차단(boot fault, AUX1/AUX2·Orin 유지) */
+				if (fabsf(PERI->SENSOR_Current_BUS) > OCLO_TH){
+					CTL->BOOT_FSM = BOOT_FSM_FAULT;
+				}
+			}else if (CTL->BOOT_FSM == BOOT_FSM_OFF){
+				/* 메인버스 OFF 인데 과전류 → 서브버스 쇼트 추정 → 전 시스템 셧다운.
+				 * 서브버스 총소모 ≤300W → 배터리전류 10A 미만이 정상, 초과 시 쇼트로 간주 */
+				if (fabsf(PERI->SENSOR_Current_BUS) > OCLO_TH_L){
+					CTL->BOOT_FSM = BOOT_FSM_FAULT;
+					CTL->STATE = SYS_STATE_FAULT; //transition fault state
+				}
+			}
+		}
 		/* SW BASE transition */
 
 
@@ -243,8 +274,8 @@ void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
 			CTL->STATE = 1; //back to boot
 		}
 		*/
-	}else{ //FAULT state
-		//TODO : something is very wrong
+	}else{ //FAULT state SYS_STATE_FAULT
+		//TODO : something is very wrong.
 		PERI->EN_AUX1 = 0;
 		PERI->EN_AUX2 = 0;
 		PERI->EN_SSP = 0;
@@ -257,6 +288,9 @@ void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
 	float delta_voltage;
 
 	/* ========== BOOT FSM ==========  */
+	/* INIT 중엔 전원 시퀀싱/STATE 미러 수행 금지 — case BOOT_FSM_OFF 의 STATE=RUN_OFF 미러가
+	 * INIT 를 즉시 덮어써 BOOT_TICK 지연을 무력화하던 버그 차단 (2026-12-24). RUN/FAULT 에서만 수행 */
+	if (CTL->STATE != SYS_STATE_INIT)
 	switch (CTL->BOOT_FSM) {
 
 		/* OFF */
@@ -269,7 +303,8 @@ void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
 			/* Transition */
 			CTL->STATE = SYS_STATE_RUN_OFF; //no transition, just state change
 
-			if(CTL->LOOP_CNT > RUN_TRANS_TICK && PERI->SENSOR_Voltage_OUT > RUN_VOLTAGE_TH) CTL->BOOT_FSM = BOOT_FSM_FAULT; //trans tick만큼 지났을때 전압 안떨어지면 fault
+			if(CTL->LOOP_CNT > RUN_TRANS_TICK && PERI->SENSOR_Voltage_OUT > RUN_VOLTAGE_TH) CTL->BOOT_FSM = BOOT_FSM_FAULT;
+
 			break;
 
 		/* ON TRANS */
@@ -344,8 +379,8 @@ void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
 			/* Transition */
 			CTL->STATE = SYS_STATE_RUN_ON; //no transition, just state change
 			//falt check
-			//delta_voltage = fabsf(PERI->SENSOR_Voltage_IN - PERI->SENSOR_Voltage_OUT); //48 - 47.8 = positive 0.2
-			delta_voltage = 0; //DNP. because diode block voltage barrier
+			delta_voltage = fabsf(PERI->SENSOR_Voltage_IN - PERI->SENSOR_Voltage_OUT); //48 - 47.8 = positive 0.2
+			//delta_voltage = 0; //DNP. because diode block voltage barrier
 			if(CTL->LOOP_CNT > RUN_TRANS_TICK && delta_voltage > PC_VOLTAGE_DIFF) CTL->BOOT_FSM = BOOT_FSM_FAULT; //trans tick만큼 지났을때 전압 안근접하면 fault
 
 			break;
@@ -360,7 +395,7 @@ void RD_CONTROL_LOOP(CONTROL_PRA_t *CTL, PERIPHERAL_t *PERI){
 			/* Transition */
 			//normal
 			delta_voltage = fabsf(PERI->SENSOR_Voltage_IN - PERI->SENSOR_Voltage_OUT); //48 - 47.8 = positive 0.2
-			if(CTL->LOOP_CNT > RELAY_DELAY_TICK && delta_voltage < PC_VOLTAGE_DIFF) { //이건 정상작동. ssp켜져서 전압잡힘
+			if(CTL->LOOP_CNT > RELAY_DELAY_TICK && delta_voltage < PC_VOLTAGE_DIFF) {
 				CTL->BOOT_FSM = BOOT_FSM_7_HSR_OFF;
 				CTL->LOOP_CNT = 0;
 			}
@@ -464,7 +499,10 @@ void RD_TASK_RS485(void)
 
         RD_MAP_MARSHAL_PUBLISH();   /* 요청 직전 발행 (request-synchronous, SYSTEM 영역) */
 
-        if (RD_ORIN_READ(&PRA_rs485, &ORIN_PACKET) != RET_OK) continue;
+        RD_RET orin_rx = RD_ORIN_READ(&PRA_rs485, &ORIN_PACKET);
+        if (orin_rx == RET_OK)       LED_R_state = LED_RESET;       /* ECU 와 동일: 정상 수신 = 소등 */
+        else if (orin_rx == RET_NOK) LED_R_state = LED_BLINK_100;    /* ECU 와 동일: 인자 오류(NULL)만 해당 — 정상 가동 중엔 거의 발생 안 함, 하단 리마인드 참조 */
+        if (orin_rx != RET_OK) continue;
 
         RD_ORIN_HANDLE(&ORIN_PACKET, 0);   /* lock=0 (모드 기반 권한 TODO) */
         RD_RET wr = RD_ORIN_WRITE(&PRA_rs485, &ORIN_PACKET);
@@ -494,9 +532,9 @@ void RD_TASK_CONTROL(void)
 	{
 		RD_PERIPHERAL_READ(&PRA_PERIPHERAL);    /* ADC 갱신(RD_UPDATE_ADC) */
 		RD_EXIO_UPDATE(&(PRA_PERIPHERAL.EXIO)); /* MCP23017 SW read + LED/BUZ write */
-		RD_PERIPHERAL_WRITE(&PRA_PERIPHERAL);   /* 전원 GPIO(Relay/SSP/AUX) write */
 
-		RD_CONTROL_LOOP(&PRA_CONTROL, &PRA_PERIPHERAL);
+		RD_CONTROL_LOOP(&PRA_CONTROL, &PRA_PERIPHERAL);   /* READ 값으로 FSM 산출 */
+		RD_PERIPHERAL_WRITE(&PRA_PERIPHERAL);   /* 산출된 전원 GPIO(Relay/SSP/AUX) 적용 (stale 없이 동일 사이클) */
 		osDelay(10);
 	}
 }
@@ -527,12 +565,13 @@ void RD_TASK_SYSTEM(void)
 void RD_TASK_DEFAULT(void){
 	//max 1s
 	uint8_t IND_tick = 0;
+	uint32_t last_r_tick = osKernelGetTickCount();   /* LED_R(Orin) 블링크 타이머 — ECU 와 동일 */
 	for (;;)
 	{
 		IND_tick++;
 
-		//TODO : BMS communication success + no fault -> green light on, no fault no bus green blink
-		//TODO : fault only turn on red light
+		/* ORIN INDICATOR (LED_R) — ECU_V3 와 동일 방식: RD_TASK_RS485 가 LED_R_state 를 set, 여기서 타이밍만 소비 */
+		RD_LED_BLINK(LED_R_GPIO_Port, LED_R_Pin, LED_R_state, &last_r_tick);
 
 		/* AUX INDICATOR */
 		if (PRA_PERIPHERAL.EN_AUX2 == 1){ //blink is on, on is off
@@ -556,6 +595,22 @@ void RD_TASK_DEFAULT(void){
 			}else{
 				PRA_PERIPHERAL.EXIO.LED1_state = 1;
 			}
+		}else if (PRA_CONTROL.STATE == SYS_STATE_INIT){
+			PRA_PERIPHERAL.EXIO.LED1_state = 0;
+			PRA_PERIPHERAL.EXIO.LED2_state = 0;
+		}else if (PRA_CONTROL.STATE == SYS_STATE_FAULT){
+			PRA_PERIPHERAL.EXIO.LED1_state = 0;
+			PRA_PERIPHERAL.EXIO.LED2_state = 0;
+		}
+
+		/*BOARD INDICATOR*/
+		if (PRA_CONTROL.STATE == SYS_STATE_FAULT){
+			if(IND_tick%2 == 1) 				HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
+			else 								HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
+		}else{
+			if(reg.sensor_bms.state.raw != 2) 	HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
+			else if(IND_tick%10 < 5) 			HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_SET);
+			else 								HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
 		}
 
 		osDelay(100);// 0.1s

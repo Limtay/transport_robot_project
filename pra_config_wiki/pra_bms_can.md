@@ -111,10 +111,11 @@
 
 ### Step 8-4 — 디코드/스케일 + 레지스터 갱신 — ✅ 구현(검증 대기)
 - `RD_CAN_BMS_UPDATE`: 핸들 raw(ISR 적재) **snapshot(taskENTER_CRITICAL)** → **big-endian 디코드** → **reg.sensor_bms 발행**(프로젝트 규약 = `taskENTER_CRITICAL`, ResmapMutex 아님). `RD_TASK_CAN` 루프서 REQUEST_ALL+osDelay 후 매 주기 호출
-- 변환(레지스터 저장): voltage=BE(B0,B1) u16 / **current=(int16)(BE(B4,B5)−30000)** 오프셋 제거 / soc=BE(B6,B7) u16 / **max_cell_temp=0x92 B0 raw(40 offset 보존, uint8)** / err_lsb=0x98 B0~3·err_hsb=B4~7(LE 패킹). 미수신(valid=0) 필드는 0
-- ⚠ **정합 수정**: `max_cell_temp` 는 **오프셋 보존(raw, uint8)** 이 정답(uint8 이 음수 못 담음) — BMS_protocol_can.md §6/§7 의 "raw−40" 표기는 오류였어 정정함. current(int16, 오프셋 제거)와 **비대칭**(필드 타입 강제)
+- 변환(레지스터 저장, **2026-10-10 당시 기준** — 2026-11-24 Session36 에서 max_cell_temp 전환됨, 하단 각주 참조): voltage=BE(B0,B1) u16 / **current=(int16)(BE(B4,B5)−30000)** 오프셋 제거 / soc=BE(B6,B7) u16 / ~~max_cell_temp=0x92 B0 raw(40 offset 보존, uint8)~~ / err_lsb=0x98 B0~3·err_hsb=B4~7(LE 패킹). 미수신(valid=0) 필드는 0
+- ⚠ **정합 수정(2026-10-10 당시)**: `max_cell_temp` 는 **오프셋 보존(raw, uint8)** 이 정답(uint8 이 음수 못 담음) — BMS_protocol_can.md §6/§7 의 "raw−40" 표기는 오류였어 정정함. current(int16, 오프셋 제거)와 **비대칭**(필드 타입 강제)
 - delta_tick(60)/state(61) 는 8-5/8-6
-- **검증(유저)**: Orin READ(또는 디버거 `reg.sensor_bms`) = PCAN 값 일치 — 53.8V(538)/0A(current=0)/68%(680)/24°C(max_cell_temp=64, −40 후 24)/error=0
+- **검증(유저, 2026-10-10 당시)**: Orin READ(또는 디버거 `reg.sensor_bms`) = PCAN 값 일치 — 53.8V(538)/0A(current=0)/68%(680)/24°C(max_cell_temp=64, −40 후 24)/error=0
+- 🔁 **[Session36, 2026-11-24] max_cell_temp 재전환**: uint8(offset 보존) → **int8(offset 제거)**. 80℃ 넘으면 이미 중대 결함이라 int8 범위로 충분 판단(유저), current 와 동일 패턴으로 통일(대칭화). `max_temp = temp0-40` 을 `RD_CAN_BMS_UPDATE` 에서 직접 적용, reg 는 실제 ℃ 값을 그대로 보유. 위 2026-10-10 "비대칭이 정답" 결론은 **이 시점 기준으로 뒤집힘** — 최신 정합은 `BMS_protocol_can.md` §6/§7 참조. Orin 쪽에서 −40 재적용하면 이중차감이므로 주의.
 
 ### Step 8-5 — Checker (채널 STATE_t 발행, 로깅 전용) — ✅ 구현(검증 대기)
 - `RD_CAN_BMS_CHECKER`: 응답 신선도(`last_rx_tick`) + HAL 에러(`BMS_isr_err_code`) → **STATE_t(lifecycle+health)** → `reg.sensor_bms.state`(addr61) 발행. 디버그 전역 `BMS_ch_state`

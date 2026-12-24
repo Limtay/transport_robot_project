@@ -130,7 +130,7 @@ float Convert_ADC_To_Current(uint16_t adc_value)
         return -999.0f;
     }
 
-    float i_current = (adc_value - 2110) * 0.1465f; //1ㄷ1연결, 5.5mV/A, Vref 3.3v.  adc/4096 * 3.3 * 30.4
+    float i_current = (adc_value - 1871) * 0.1465f; //1ㄷ1연결, 5.5mV/A, Vref 3.3v.  adc/4096 * 3.3 * 30.4 기준값 1871.
 
     return i_current;
 }

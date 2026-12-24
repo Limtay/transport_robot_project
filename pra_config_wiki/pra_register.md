@@ -86,7 +86,7 @@
 | 48~49 | `voltage` | uint16_t | ×0.1 [V] | 0x90 B0~1 | 팩 총전압 |
 | 50~51 | `current` | **int16_t** | ×0.1 [A] | 0x90 B4~5 | **30000 offset**, signed((raw−30000)) |
 | 52~53 | `soc` | uint16_t | ×0.1 [%] | 0x90 B6~7 | State of Charge |
-| 54 | `max_cell_temp` | uint8_t | ×1 [°C] | 0x92 B0 | 40 offset |
+| 54 | `max_cell_temp` | **int8_t** | ×1 [°C] | 0x92 B0 | **40 offset**, signed((raw−40)) — 2026-11-24 uint8_t+offset보존에서 전환, current 와 동일 패턴 |
 | 55~58 | `error_lsb` | uint32_t | - | 0x98 B0~3 | 고장 비트 [0:3] (전압/온도/전류·SOC/편차) |
 | 59~62 | `error_hsb` | uint32_t | - | 0x98 B4~7 | 고장 비트 [4:7] (MOS/내부모듈/검출모듈/고장코드) |
 | 63 | `delta_tick` | uint8_t | **×0.1 [s]** (BMS 예외) | (PRA 내부) | 0xFF: 25.5s 이상 지연=오염. ⚠ 타 센서 ×0.1ms 와 다름(1Hz BMS 전용) |

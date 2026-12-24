@@ -11,13 +11,13 @@
 
 전원 제어 FSM 의 운용 상태. 구 ECU 레거시(MANUAL/AUTO/ESTOP) **폐기** → 전원 운용 상태로 재정의(`rd_system.h`).
 
-| 값 | 이름 | 내용 |
-|----|------|------|
-| 0 | INIT | 부팅·초기화 (UVLO/OVLO 안정화 대기, 모든 출력 off) |
-| 1 | RUN_OFF | 정상 구동, 대전류 버스 **OFF** (AUX1 내부 임베디드 ON) |
-| 2 | RUN_TRN | 정상 구동, 대전류 버스 **천이중** (BOOT_FSM 진행) |
-| 3 | RUN_ON | 정상 구동, 대전류 버스 **ON** |
-| 255 | FAULT | 전이 실패/온도·전압 락아웃/통신 치명 등 — 전 출력 강제 off |
+| 값   | 이름      | 내용                                      |
+| --- | ------- | --------------------------------------- |
+| 0   | INIT    | 부팅·초기화 (UVLO/OVLO 안정화 대기, 모든 출력 off)    |
+| 1   | RUN_OFF | 정상 구동, 대전류 버스 **OFF** (AUX1 내부 임베디드 ON) |
+| 2   | RUN_TRN | 정상 구동, 대전류 버스 **천이중** (BOOT_FSM 진행)     |
+| 3   | RUN_ON  | 정상 구동, 대전류 버스 **ON**                    |
+| 255 | FAULT   | 전이 실패/온도·전압 락아웃/통신 치명 등 — 전 출력 강제 off   |
 
 > **MANUAL/AUTO 는 상태가 아닌 입력원**(로컬 SW §4 vs Orin `ctr_mode`)으로 재해석 — 둘 다 동일 FSM(`PRA_CONTROL.STATE`)을 구동. 상세 백본: §4-7.
 > ✅ **addr23 발행원 = `PRA_CONTROL.STATE` 미러 (2026-10-04 확정·구현)**: `MARSHAL_PUBLISH`(`rd_map_pra.c:173`)가 운용 전원 FSM 을 addr23 에 발행. `payload_state` **폐기**. 통신/채널 health 는 `hw_error`/`hw_fatal`/`degraded_cnt` 로 별도 노출(전원과 독립, §4-7 #4/#5).

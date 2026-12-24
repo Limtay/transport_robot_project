@@ -1,8 +1,19 @@
 # PRA 작업 히스토리
 
-> 최종 갱신: 2026-10-13 (Session 35 — ideal diode HW조치 / BMS 실통신 HSE 미해결로 보류 / Orin RS485 통신부 최종검토 + length 언더플로 가드 수정)
+> 최종 갱신: 2026-11-24 (Session 36 — HSE 리비전보드 브링업 / NTC[2] FAULT·CAN 종단 bus-off 해결 / max_cell_temp int8 전환 + 문서·주석 드리프트 정정)
 > 상위: [pra_overview.md](pra_overview.md)
 > 진행 상태 요약: [plan.md](plan.md)
+
+---
+
+## [Session 36] HSE 리비전보드 브링업 (2026-11-24)
+
+- 🔧 **HSE(16MHz 크리스털) 리비전보드 전환**: `main.c` `OscillatorType/PLLSource` HSI→HSE(미커밋). **PLLM/N/P 불변**(HSI 노미널도 16MHz라 재계산 불필요) → SYSCLK160M/APB1 40M/CAN 250k@75%SP 수치는 HSI 때와 동일. `stm32f4xx_hal_conf.h` `HSE_VALUE`도 16000000U 정확히 패치됨.
+- 🔴 **NTC[2] 미장착 → BOOT_FSM/STATE 255 래치**: `Convert_NTC_To_Celsius` 오픈서킷(adc≥4095) 시 `-999.0f` sentinel → `UTLO_TH(-20)` 미만 → 즉시 FAULT(`rd_system.c:219-223`). NTC[2] 채널 미장착 확인 후 **해당 조건 임시 제거**(미커밋) → FSM 정상 확인. ⚠ 실장 완료 시 조건 **원복 필요**.
+- ✅ **BMS CAN bus-off, HSE 전환 후에도 재발 → 원인=종단 저항**: 클럭 수치는 HSI/HSE 동일이라 클럭은 원인 아님(diff로 검증). 실제 원인은 **리비전보드 실장형 종단 ON/OFF 스위치가 기본 OFF**로 PRA측 0종단 + PCAN측도 무종단 → 양쪽 0종단으로 프레이밍 붕괴. **보드 종단 스위치 ON**으로 해결, PCAN SJW=1 보조. Session29~30의 HSI 오실레이터 허용오차 가설과는 독립된 별개 원인.
+- ✅ **실 배터리팩 연결 BMS CAN 통신 성공**: `reg.sensor_bms` voltage 531(53.1V)/current 0(0.0A)/soc 757(75.7%)/max_cell_temp 61 확인.
+- 🔧 **`max_cell_temp` uint8_t(40offset 보존) → int8_t(offset 제거) 전환(유저)**: 80℃ 초과는 이미 중대 결함 상황이라 int8_t 범위(−128~127)로 충분 판단, `current`(int16, offset 제거)와 동일 패턴으로 통일. 변경 3곳: `rd_register_pra.h:154`(필드 타입) / `rd_can_bms.c:210`(`max_temp` 타입) / `rd_can_bms.c:219`(`temp0-40` 대입, 기존엔 raw 그대로 저장).
+- 📝 **문서·주석 드리프트 정정**: 위 타입 전환에 따라 old scheme("40offset 보존/uint8/비대칭")를 서술하던 `rd_register_pra.h`·`rd_can_bms.{h,c}` 인라인 주석, `BMS_protocol_can.md`(§6 표·§7 변환규칙)·`pra_register.md` 표 전부 int8/offset제거로 동기화. **`history.md` Session35의 Orin 동기화 리마인드**(구: "max_cell_temp 40offset 보존")도 전환 반영 — 이 메모가 Orin 쪽 구현 시 그대로 따라가면 **−40 이중차감** 버그로 이어질 뻔한 지점이라 우선 수정. `pra_bms_can.md` Step8-4 로그는 당시 시점 기록이라 보존, 아래 Session36 각주로 전환 사실만 추가.
 
 ---
 
@@ -16,7 +27,7 @@
   - 버퍼: RX256/TX272 → 최대 READ 응답 264B 수용 OK. ORIN_PKT_t packed+data_len 후행 → memcpy 안전
   - Checker: `RD_SYSTEM_CHECKER`(10ms)→`RD_RS485_CHECKER`→NOK시 RECOVERY+fatal(FATAL_MAX→reset), Orin hw_reset(uart2)→RECOVERY
   - 🔴 **수정 1건**: `RD_ORIN_READ` 에 `length_field < 3` 가드 추가 — 미만 시 `data_len=length_field−3` uint16 언더플로(~65533)→Step4 memcpy 대형 오버런(RAM 손상). CRC-valid 한 `AA 55 A1 02 00 <crc>` 류 악성/노이즈로 트리거 가능 → framing 에러 처리로 방어
-- ⚠ **Orin 측 동기화 리마인드(유저가 Orin 코드 작업 시 반영 예정)**: ①`ORIN_MY_ID=0xA1` = Orin PCU PacketID 일치(불일치 시 ID필터 조용히 폐기="무응답") ②레지스터맵 변경 반영: SENSOR/ADC current/vin/vout **int16 ×0.1**(38~47), BMS **48~64**(delta_tick 63·state 64), CMD **65~67**, BMS current int16(−30000 offset)·max_cell_temp 40offset 보존·delta_tick **×0.1s** ③921600 8N1
+- ⚠ **Orin 측 동기화 리마인드(유저가 Orin 코드 작업 시 반영 예정)**: ①`ORIN_MY_ID=0xA1` = Orin PCU PacketID 일치(불일치 시 ID필터 조용히 폐기="무응답") ②레지스터맵 변경 반영: SENSOR/ADC current/vin/vout **int16 ×0.1**(38~47), BMS **48~64**(delta_tick 63·state 64), CMD **65~67**, BMS current int16(−30000 offset 제거)·**max_cell_temp int8(−40 offset 제거, 2026-11-24 전환 — Orin 쪽에서 −40 재적용하면 이중차감)**·delta_tick **×0.1s** ③921600 8N1
 - 반영: rd_comm_orin.c(가드), opmode §4-7, history/memory
 
 ---

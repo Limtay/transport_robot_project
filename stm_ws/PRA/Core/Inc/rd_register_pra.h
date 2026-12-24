@@ -151,7 +151,7 @@ typedef struct __attribute__((packed)) {
     /* addr  48 */ uint16_t voltage;        /* R/O ×0.1 [V] 팩 총전압 */
     /* addr  50 */ int16_t current;        /* R/O ×0.1 [A], signed */
     /* addr  52 */ uint16_t soc;            /* R/O ×0.1 [%] State of Charge */
-    /* addr  54 */ uint8_t  max_cell_temp;  /* R/O ×1 [°C] 최고 셀 온도 (40 offset) */
+    /* addr  54 */ int8_t  max_cell_temp;  /* R/O ×1 [°C] 최고 셀 온도 (40 offset 제거됨, 실제 ℃ 그대로) */
     /* addr  55 */ uint32_t error_lsb;      /* R/O error code [0:3] */
     /* addr  59 */ uint32_t error_hsb;      /* R/O error code [4:7] */
     /* addr  63 */ uint8_t  delta_tick;     /* R/O ×0.1 [s] (**BMS 예외 스케일** — 1Hz 로깅용, 타 센서 ×0.1ms 와 다름) realtime_tick - time_stamp (0xFF: 25.5s↑ 지연=오염) */

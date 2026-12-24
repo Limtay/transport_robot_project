@@ -34,17 +34,18 @@
 #define FATAL_K    		20         /* Checker RET_NOK 1회당 fatal_cnt 증가 */
 
 #define UVLO_TH			40.0f		/* UVLO threshold*/
-#define OVLO_TH			60.0f		/* OVLO threshold*/
-#define OCLO_TH			500.0f		/* OCLO but do not use yet. large value*/
+#define OVLO_TH			65.0f		/* OVLO threshold*/
+#define OCLO_TH			120.0f		/* OCLO when main bus on */
+#define OCLO_TH_L		10.0f		/* OCLO when main bus off */
 #define OTLO_TH			80.0f		/* over temperature cutoff 80 */
 #define UTLO_TH		   -20.0f		/* under temperature cut off -20 */
 
-#define BOOT_TICK		100			/* 1s when boot AUX1 */
+#define BOOT_TICK		500			/* 5s when boot AUX1 */
 #define AUX1_OFF_TICK	500			/* 5s off when reboot seq */
 
 #define RELAY_DELAY_TICK	 50		/* Relay on time, 0.5s */
-#define PC_VOLTAGE_DIFF		0.5f	/* input, output voltage error gap*/
-#define RUN_VOLTAGE_TH		1.0f	/* normal threadhold */
+#define PC_VOLTAGE_DIFF		1.0f	/* input, output voltage error gap*/
+#define RUN_VOLTAGE_TH		5.0f	/* normal threadhold */
 #define RUN_TRANS_TICK		100		/* off, on trans error check point */
 #define BOOT_SEQ_TIMEOUT	500		/* Relay on time : 5s*/
 
@@ -53,6 +54,14 @@
 #define SW_HIGH			3000		// less then 3s
 
 /* Exported types ------------------------------------------------------------*/
+/* LED_R 블링크 상태 — ECU_V3 rd_system.h 와 동일(RD_LED_BLINK 가 소비). */
+typedef enum {
+	LED_RESET     = GPIO_PIN_RESET,
+	LED_SET       = GPIO_PIN_SET,
+	LED_BLINK_100 = 100,
+	LED_BLINK_500 = 500
+} LED_STATE_e;
+
 /* sys_state(addr 23) 값 — rd_register_pra.h 주석과 일치. */
 typedef enum {
     SYS_STATE_INIT 		= 0,   		/* 초기화 및 부팅 상태 */

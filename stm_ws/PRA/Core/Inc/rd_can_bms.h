@@ -23,7 +23,7 @@
  *    Step 8-3: RD_CAN_BMS_RECOVERY(CAN 서브시스템만 재초기화) + RD_TASK_CAN 에서
  *              (응답 타임아웃 || HAL 에러) 자기완결 복구 트리거. 시스템/전원 무전파(격리).
  *    Step 8-4: RD_CAN_BMS_UPDATE — 핸들 raw(big-endian) → reg.sensor_bms 발행
- *              (voltage/current[int16,-30000]/soc/max_cell_temp[40offset 보존]/error_lsb·hsb).
+ *              (voltage/current[int16,-30000]/soc/max_cell_temp[int8,-40 제거]/error_lsb·hsb).
  *    Step 8-5: RD_CAN_BMS_CHECKER — 채널 STATE_t(addr61) 발행(로깅 전용, 시스템 무전파).
  *    Step 8-6: delta_tick(addr60) 발행(CHECKER 내). hw_reset(addr5)=미구현(자동복구라 불요).
  *    Orin 연동 실테스트=8-7 / 리비전 보드·실 BMS·과열 체크=8-8.
@@ -90,7 +90,7 @@ RD_RET RD_CAN_BMS_INIT(CAN_HandleTypeDef *hcan);
 RD_RET RD_CAN_BMS_RECOVERY(CAN_HandleTypeDef *hcan);
 
 /* BMS 핸들 raw → 디코드(big-endian·오프셋/스케일) → reg.sensor_bms 발행.
- * current 만 오프셋 제거(int16, raw-30000), max_cell_temp 는 40 offset 보존(uint8). RD_TASK_CAN 이 주기 호출. */
+ * current(int16, raw-30000)·max_cell_temp(int8, raw-40) 모두 오프셋 제거 후 저장(대칭). RD_TASK_CAN 이 주기 호출. */
 void RD_CAN_BMS_UPDATE(void);
 
 /* 채널 상태(STATE_t, lifecycle+health) + delta_tick 계산 → reg.sensor_bms.state(addr61)/

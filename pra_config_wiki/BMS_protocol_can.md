@@ -224,7 +224,7 @@ receive : 18984001h / 8 / 00 00 00 00 00 00 00 00
 | 48 | `voltage` | uint16 | **0x90** B0~1 | ×0.1 V (팩 총전압) |
 | 50 | `current` | **int16 (signed)** | **0x90** B4~5 | (raw−30000)×0.1 A → signed 저장 |
 | 52 | `soc` | uint16 | **0x90** B6~7 | ×0.1 % |
-| 54 | `max_cell_temp` | uint8 | **0x92** B0 | **raw 그대로(40 offset 보존)** — 리더가 −40. uint8 라 음수 못 담아 오프셋 유지(current 와 비대칭) |
+| 54 | `max_cell_temp` | **int8 (signed)** | **0x92** B0 | (raw−40) → signed 저장(current 와 동일 패턴, 2026-11-24 uint8+오프셋보존 방식에서 전환) |
 | 55 | `error_lsb` | uint32 | **0x98** B0~3 | error code [0:3] (전압/온도/전류·SOC/편차) |
 | 59 | `error_hsb` | uint32 | **0x98** B4~7 | error code [4:7] (MOS/내부모듈/검출모듈/고장코드) |
 | 63 | `delta_tick` | uint8 | (PRA 내부) | **×0.1 s** (BMS 예외 스케일, 1Hz 로깅용 — 타 센서 ×0.1ms 와 다름), 0xFF=25.5s↑ 지연 오염 |
@@ -256,7 +256,7 @@ struct(17B, 2026-10-13 기준 addr 48~64)에 맞춰 전부 반영:
 - **폴링 루프**: 필수 3 ID(0x90·0x92·0x98) 요청(데이터 8×`0x00`) → 응답 수신 파싱. 주기/타임아웃은 다른 센서 주기와 정합.
 - **확장 ID 필터**: 수신 `0x1890 4001`/`0x1892 4001`/`0x1898 4001` 매칭(또는 `0x18xx4001` 마스크 + ID 분기).
 - **엔디안**: 멀티바이트(전압/전류/SOC)는 **big-endian** 조립 — `(B0<<8)|B1`.
-- **스케일/오프셋 변환(레지스터 저장 기준)**: 전압·SOC = raw 그대로(uint16, 리더가 ×0.1), **전류 = (int16)(raw−30000)**(오프셋 **제거**, 리더가 ×0.1 A), **온도 = raw 그대로(uint8, 40 offset **보존**, 리더가 −40)**. ⚠ **current 는 오프셋 제거(int16), temp 는 오프셋 보존(uint8)** — uint8 이 음수를 못 담기 때문(필드 타입이 강제한 비대칭). Orin rd_register_pcu.hpp 변환 시 필드별로 다르게 적용할 것
+- **스케일/오프셋 변환(레지스터 저장 기준)**: 전압·SOC = raw 그대로(uint16, 리더가 ×0.1), **전류 = (int16)(raw−30000)**(오프셋 제거, 리더가 ×0.1 A), **온도 = (int8)(raw−40)**(오프셋 제거, 리더가 그대로 ℃ 사용 — 2026-11-24 이전엔 uint8+오프셋 보존이었으나 int8 전환으로 current 와 동일 패턴이 됨). Orin `rd_register_pcu.hpp` 측도 **−40 재적용 금지**(이중차감 주의).
 - **0x98 저장**: Byte0~3 → `error_lsb`(u32), Byte4~7 → `error_hsb`(u32). 바이트 순서 보존(비트 플래그라 엔디안 무관하나 B0→LSB 바이트 배치 규칙 코드에 명시).
 - **Degraded/Checker**: CAN1 = `HW_BIT_CAN1`/`degraded_cnt[0]`. 응답 미수신 시 채널 STATE_t(addr**61**) 반영 (ECU/DPC_B Checker 패턴).
-- **0x98 활용**: `error_lsb|error_hsb` OR 집계로 BMS 결함 판정 → 전원 FSM FAULT 연계 여부는 정책 결정(현재 opmode §4-7 FAULT 정책과 분리 검토, BMS 결함 등급별 대응 TODO).
+- **0x98 활용(2026-11-24 정책 확정)**: `error_lsb|error_hsb` 는 `reg.sensor_bms` 로깅까지만 — **전원 FSM(opmode §4-7 FAULT)과 연계 안 함**. BMS 자체가 과열/과전압/과전류 발생 시 스스로 차단하는 역할이라 PRA 쪽 추가 정책 불필요(최종 결정, TODO 아님).
